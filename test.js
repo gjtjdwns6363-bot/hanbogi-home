@@ -113,4 +113,41 @@ assert.deepStrictEqual(jeonseMedian([[20260801, 50000, 3], [20260901, 60000, 5],
   assert.strictEqual(changedUrls(dir, '2026-09-28', 2).length, 2);
   fs.rmSync(dir, { recursive: true }); }
 
+{ const { safetyMargin, mgText } = require('./build.js'); // 안전마진: 비슷한 연식 평균가, 같은 평형 없으면 ㎡당 환산
+  const Hk = { 'a|84': [[20260801, 100000], [20260810, 110000], [20260820, 120000]], 'b|85': [[20260815, 130000], [20260901, 90000]], 'c|59': [[20260901, 50000]], 'd|84': [[20250101, 150000]], 'e|84': [[20260101, 200000]], 'f|84': [[20250101, 999999]] };
+  const Y = { a: 2024, b: 2025, c: 2024, d: 2010, e: 2010, f: 2024 }; // d·e는 연식이 달라 제외, f는 기간 밖
+  const m = safetyMargin(Hk, Y, 84.98, 90000, 2022, 2027, 20260401);
+  assert.deepStrictEqual([m.n, m.avg, m.gap, m.conv], [5, 110000, 20000, false]);
+  const c = safetyMargin(Hk, Y, 100, 90000, 2022, 2027, 20260401); // 100㎡ 근처 거래 없음 → ㎡당 환산 (a·b 5건 + c 1건 중 ±20㎡ 안: 84·85 5건)
+  assert.strictEqual(c.conv, true); assert.strictEqual(c.n, 5); assert.strictEqual(c.avg, Math.round((100000 / 84 + 110000 / 84 + 120000 / 84 + 130000 / 85 + 90000 / 85) / 5 * 100));
+  assert.strictEqual(safetyMargin(Hk, Y, 59, 40000, 2022, 2027, 20260401), null); // 59㎡ 1건뿐
+  assert.strictEqual(safetyMargin(Hk, {}, 84.98, 90000, 2022, 2027, 20260401), null); // 연식 모르면 산정 안 함
+  assert.strictEqual(mgText(m), '+2.0억'); assert.strictEqual(mgText({ gap: -15000 }), '-1.5억'); assert.strictEqual(mgText(null), '-'); }
+
 console.log('test.js: 모두 통과');
+
+// 임대주택 알리미
+{
+  const rental = require('./rental.js');
+  const mh = [
+    { pblancId: '1', houseSn: 1, sttusNm: '일반공고', pblancNm: 'A 행복주택 모집', suplyInsttNm: 'LH', suplyTyNm: '행복주택', rcritPblancDe: '20260920', beginDe: '20261001', endDe: '20261003', przwnerPresnatnDe: '20261120', brtcNm: '인천광역시', signguNm: '연수구', hsmpNm: 'A', sumSuplyCo: 10, url: 'https://x/1' },
+    { pblancId: '1', houseSn: 2, suplyTyNm: '행복주택', brtcNm: '서울특별시', signguNm: '강동구', hsmpNm: 'B', sumSuplyCo: 5, beginDe: '20261001', endDe: '20261003' },
+    { pblancId: '1', houseSn: 2, suplyTyNm: '행복주택', brtcNm: '서울특별시', signguNm: '강동구', hsmpNm: 'B', sumSuplyCo: 5, beginDe: '20261001', endDe: '20261003' },
+    { pblancId: '2', houseSn: 0, suplyTyNm: '매입임대', pblancNm: '상시', brtcNm: '전라남도', beginDe: '20260901', endDe: '20270131' },
+    { pblancId: '3', houseSn: 0, suplyTyNm: '국민임대', pblancNm: '지난 공고', brtcNm: '경기도', beginDe: '20260901', endDe: '20260920' },
+  ];
+  const ns = rental.normalize(mh, [], '2026-09-29');
+  assert.deepStrictEqual(ns.map((n) => [n.id, n.status]), [['m2', '접수중'], ['m1', '예정']]); // 마감 제외, 접수중 먼저
+  const a = ns.find((n) => n.id === 'm1');
+  assert.deepStrictEqual([a.units, a.sidos, a.dday], [15, ['인천', '서울'], 2]); // 같은 단지 중복 행은 한 번만
+  assert.deepStrictEqual(ns.find((n) => n.id === 'm2').sidos, ['전남광주']);
+  const pub = rental.normalize([], [{ HOUSE_MANAGE_NO: '9', HOUSE_NM: '푸르지오', HSSPLY_ADRES: '부산광역시 강서구 범방동', SUBSCRPT_RCEPT_BGNDE: '20260928', SUBSCRPT_RCEPT_ENDDE: '20260929', TOT_SUPLY_HSHLDCO: 80 }], '2026-09-29');
+  assert.deepStrictEqual([pub[0].type, pub[0].sidos, pub[0].dday], ['공공지원민간임대', ['부산'], 0]);
+  const H = { esc: (s) => s, table: (h, r) => r.join(''), td: (v) => v, link: (u, t) => t, md: (d) => d, comma: (n) => n, CALC: '', GRANT: '', year: '2026' };
+  const pg = rental.pages(ns, H);
+  assert.strictEqual(pg.length, 1 + rental.TYPES.length + rental.SIDOS.length + ns.length); // 공고마다 요약 페이지
+  const dp = pg.find((p) => p.p === '/rental/n/m1/');
+  assert.ok(dp && dp.body.includes('A 행복주택 모집') && dp.body.includes('/rental/t/happy/') && dp.crumbs.length === 4);
+  assert.ok(rental.row(a, H).includes('/rental/n/m1/')); // 목록 제목은 내부 요약 페이지로
+  assert.ok(pg.find((p) => p.p === '/rental/t/permanent/').noindex && !pg.find((p) => p.p === '/rental/t/happy/').noindex); // 공고 0건 페이지는 noindex
+}

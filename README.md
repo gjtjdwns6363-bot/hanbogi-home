@@ -24,6 +24,8 @@
 | 아파트 매매 실거래가 상세 | `apis.data.go.kr/1613000/RTMSDataSvcAptTradeDev/getRTMSDataSvcAptTradeDev` (XML) | https://www.data.go.kr/data/15126468/openapi.do |
 | 아파트 전월세 실거래가 | `apis.data.go.kr/1613000/RTMSDataSvcAptRent/getRTMSDataSvcAptRent` (XML) | https://www.data.go.kr/data/15126474/openapi.do |
 | 청약홈 APT 분양정보 상세 / 주택형별 | `api.odcloud.kr/api/ApplyhomeInfoDetailSvc/v1/getAPTLttotPblancDetail`, `.../getAPTLttotPblancMdl` (JSON) | https://www.data.go.kr/data/15098547/openapi.do |
+| 마이홈포털 공공주택 모집공고 (임대주택 알리미, /rental/) | `apis.data.go.kr/1613000/HWSPR02/rsdtRcritNtcList` (JSON, 100건씩 · 진행·예정 공고 전체) | 국토교통부_마이홈포털 공공주택 모집공고 조회 서비스 (활용신청 완료) |
+| 청약홈 공공지원민간임대 | `.../getPblPvtRentLttotPblancDetail` (JSON) | 청약홈 APT 분양정보와 같은 활용신청 |
 | LH 분양임대공고문 조회 | `apis.data.go.kr/B552555/lhLeaseNoticeInfo1/lhLeaseNoticeInfo1` (JSON) | https://www.data.go.kr/data/15058530/openapi.do (활용가이드 docx 20260708) |
 
 `regions.json` (시군구 255곳) 출처: 국토교통부_전국 법정동 (https://www.data.go.kr/data/15063424/fileData.do, 2026-06-09 판) CSV에서 `법정동코드`가 `xxxxx00000`이고 시군구명이 있는 행의 앞 5자리. 구가 있는 시(예: 수원시 41110)는 빼고 구 코드(41111 등)만 남겼다. 법정동 개편 시 같은 방식으로 다시 만든다.

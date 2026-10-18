@@ -6,6 +6,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const rental = require('./rental.js');
 
 const FIX = process.argv.includes('--fixtures');
 const CACHE = process.argv.includes('--from-cache');
@@ -135,6 +136,21 @@ async function lhNotices(since8, today8) { // LH 분양임대공고문 (JSON 배
   return out;
 }
 
+async function myhomeNotices() { // 마이홈포털 공공주택 모집공고 (진행·예정 공고 전체)
+  const out = [];
+  for (let page = 1; page <= 20; page++) {
+    const text = FIX ? fixture('myhome.json', '{"response":{"header":{"resultCode":"00"},"body":{"totalCount":"0","item":[]}}}')
+      : await get('마이홈', `https://apis.data.go.kr/1613000/HWSPR02/rsdtRcritNtcList?serviceKey=${enc}&numOfRows=100&pageNo=${page}`);
+    let j; try { j = JSON.parse(text); } catch { const r = parseRtms(text); throw fatal(`마이홈: 오류 ${r.code} ${r.msg}`); }
+    const b = j.response && j.response.body;
+    if (!b) throw fatal(`마이홈: 오류 ${JSON.stringify(j).slice(0, 200)}`);
+    const it = b.item ? [].concat(b.item) : [];
+    out.push(...it);
+    if (FIX || !it.length || page * 100 >= +b.totalCount) break;
+  }
+  return out;
+}
+
 // ---------- 신고가 (단지·전용면적별 거래 기록) ----------
 // 키: aptSeq|전용㎡ 반올림 (aptSeq 없으면 시군구/동/단지/지번). 가격 0 = 제외 (매매 해제, 월세)
 // 저장소 history/<시군구>.json = { t|r: { m: [채운 달], k: { 키: [[계약일 yyyymmdd, 만원, 층], ...] } }, seen: { 거래id: 처음 본 날 } }
@@ -183,6 +199,26 @@ function pruneHist(H, fromYm) { // 36개월보다 오래된 달은 버린다
   const min = +fromYm * 100;
   for (const k of Object.keys(H.k)) { const l = H.k[k].filter((e) => e[0] >= min); if (l.length) H.k[k] = l; else delete H.k[k]; }
 }
+
+// 안전마진: 비슷한 연식(준공 yLo~yHi년) 같은 시군구 아파트의 from(yyyymmdd) 이후 매매 평균가 − 분양가.
+// 같은 평형(전용면적 ±2㎡) 거래가 3건 이상이면 그 평균, 없으면 ±20㎡ 안 거래의 ㎡당 평균가 × 분양 전용면적으로 환산(conv). 그래도 3건 미만이면 null
+// Y = {aptSeq: 준공연도}. 연식을 모르는 단지는 뺀다.
+function safetyMargin(Hk, Y, area, price, yLo, yHi, from) {
+  const same = [], near = [];
+  for (const k of Object.keys(Hk)) {
+    const i = k.lastIndexOf('|'), y = Y[k.slice(0, i)], a = +k.slice(i + 1), d = Math.abs(a - area);
+    if (!(y >= yLo && y <= yHi) || d > 20) continue;
+    for (const e of Hk[k]) if (e[0] >= from) { near.push(e[1] / a); if (d <= 2) same.push(e[1]); }
+  }
+  if (!price) return null;
+  const mean = (l) => l.reduce((t, v) => t + v, 0) / l.length;
+  const conv = same.length < 3, n = conv ? near.length : same.length;
+  if (n < 3) return null;
+  const avg = Math.round(conv ? mean(near) * area : mean(same));
+  return { n, avg, conv, gap: avg - price, pct: Math.round((avg - price) / price * 100) };
+}
+const mgText = (m) => (m ? (m.gap > 0 ? '+' : m.gap < 0 ? '-' : '') + (Math.abs(m.gap) / 1e4).toFixed(1) + '억' : '-'); // 안전마진 = 주변 평균가 − 분양가 (억 단위)
+const mgHtml = (m) => (m ? `<span class="${m.gap > 0 ? 'up' : m.gap < 0 ? 'down' : ''}">${mgText(m)}</span>` : '-'); // 플러스 빨강, 마이너스 파랑, 산정 불가 '-'
 
 // ---------- 거래 카드 데이터 ----------
 // 한 시군구의 최근 두 달 거래: v t=매매 j=전세 w=월세, pv/hi/lo/o = [만원, 층, 날짜], s = 처음 수집한 날(고정), sx = 해제를 처음 본 날
@@ -425,19 +461,27 @@ function page({ title, desc, p, body, noindex, ld, price }) { // price(만원) =
 <header><a href="/">부동산 알리미</a></header>
 <main>
 ${body}
+<div class="sharebar" data-url="${SITE}${p}" data-title="${esc(title)}"><b>이 페이지 공유</b><button type="button" class="sh-native" hidden>📤 공유하기</button><button type="button" class="sh-copy">🔗 링크 복사</button></div>
 <p class="warn">⚠️ 참고용 정보예요. 실거래가는 <b>신고 기준</b>이라 계약 해제·정정 신고로 나중에 바뀌거나 빠질 수 있어요. 청약·LH 공고는 일정이 바뀔 수 있으니 반드시 원문 공고문을 확인하세요.</p>
 <div class="card"><b>🧮 함께 쓰는 계산기</b>
 <ul class="chips" style="margin:10px 0 0"><li><a href="${CALC}/subscription/">청약 가점 계산기</a></li><li><a href="${CALC}/acquisition-tax/${price ? '?price=' + price : ''}">취득세 계산기${pq}</a></li><li><a href="${CALC}/brokerage/${price ? '?deal=sale&amp;amt=' + price : ''}">중개수수료 계산기${pq}</a></li><li><a href="${CALC}/loan/${price ? "?amt=" + Math.round(price * 0.7 / 100) * 100 : ""}">주택담보대출 계산기${price ? " (집값 70% 대출 예시)" : ""}</a></li><li><a href="${CALC}/rent/">전월세 전환 계산기</a></li></ul></div>
 </main>
 <footer>데이터 출처: 국토교통부/한국부동산원/LH (공공데이터포털), 기준 시각 ${STAMP} KST<br>
-© 부동산 알리미 · <a href="/">홈</a> · <a href="/subscription/">청약 일정</a> · <a href="/lh/">LH 공고</a> · <a href="/about.html">소개</a> · <a href="/privacy.html">개인정보처리방침</a> · <a href="/rss.xml">RSS</a><br>
+© 부동산 알리미 · <a href="/">홈</a> · <a href="/subscription/">청약 일정</a> · <a href="/lh/">LH 공고</a> · <a href="/rental/">임대주택</a> · <a href="/about.html">소개</a> · <a href="/privacy.html">개인정보처리방침</a> · <a href="/rss.xml">RSS</a><br>
 한보기 네트워크: ${NETWORK.map(([n, u]) => `<a href="${u}/">${n}</a>`).join(' · ')}</footer>
+<button type="button" id="totop" aria-label="맨 위로" hidden>↑</button>
+<script>(function(){var t=document.getElementById("totop"),s=document.querySelector(".sharebar");function f(){t.hidden=window.scrollY<300}addEventListener("scroll",f,{passive:true});f();t.onclick=function(){window.scrollTo({top:0,behavior:"smooth"})};if(!s)return;var u=s.dataset.url,n=s.dataset.title,a=s.querySelector(".sh-native"),c=s.querySelector(".sh-copy");if(navigator.share){a.hidden=false;a.onclick=function(){navigator.share({title:n,url:u}).catch(function(){})}}c.onclick=function(){var d=function(){c.textContent="✅ 복사했어요";setTimeout(function(){c.textContent="🔗 링크 복사"},2000)};if(navigator.clipboard)navigator.clipboard.writeText(u).then(d,function(){prompt("링크를 복사하세요",u)});else prompt("링크를 복사하세요",u)}})();</script>
 </body></html>
 `;
 }
-const table = (head, rows) => rows.length
-  ? `<div class="scroll"><table><thead><tr>${head.map((h) => `<th${h.endsWith(' ') ? ' class="n"' : ''}>${h.trim()}</th>`).join('')}</tr></thead><tbody>\n${rows.join('\n')}\n</tbody></table></div>`
-  : '<p class="hint">해당 자료가 없어요.</p>';
+const table = (head, rows, cls = "") => {
+  if (!rows.length) return '<p class="hint">해당 자료가 없어요.</p>';
+  const labels = head.map((h) => h.trim());
+  const c = cls || (head.length >= 4 ? "stack" : "few"); // 4열 이상은 폰에서 카드로 쌓고, 3열 이하는 폭 제한 없이
+  const lab = (r) => { let i = 0; return r.replace(/<td( class="n")?>([\s\S]*?)<\/td>/g, (m, n, v) => `<td${n || ""} data-label="${esc(labels[i++] || "")}"><span>${v}</span></td>`); };
+  const body = c === "stack" ? rows.map(lab) : rows;
+  return `<div class="scroll"><table class="${c}"><thead><tr>${head.map((h) => `<th${h.endsWith(" ") ? ' class="n"' : ""}>${h.trim()}</th>`).join("")}</tr></thead><tbody>\n${body.join("\n")}\n</tbody></table></div>`;
+};
 const td = (v, num) => `<td${num ? ' class="n"' : ''}>${v}</td>`;
 const ymLabel = (ym) => `${+ym.slice(0, 4)}년 ${+ym.slice(4)}월`;
 const md = (d) => { const n = normDate(d); return n ? `${+n.slice(5, 7)}.${+n.slice(8)}` : '-'; };
@@ -510,16 +554,36 @@ function regionPage(reg, label, months, trade, rent, failed, d) {
 }
 
 function subRow(x) {
-  return '<tr>' + td(esc(x.SUBSCRPT_AREA_CODE_NM)) + td(`<a href="/subscription/${esc(x.HOUSE_MANAGE_NO)}/">${esc(x.HOUSE_NM)}</a>`) +
+  return '<tr>' + td(esc(x.SUBSCRPT_AREA_CODE_NM)) + td(`<a href="/subscription/${esc(x.HOUSE_MANAGE_NO)}/">${esc(x.HOUSE_NM)}</a>${x.REMND ? ` <span class="hint">${esc(x.HOUSE_SECD_NM)}</span>` : ''}`) +
     td(x.TOT_SUPLY_HSHLDCO ? comma(x.TOT_SUPLY_HSHLDCO) + '세대' : '-', 1) + td(`${md(x.RCEPT_BGNDE)}~${md(x.RCEPT_ENDDE)}`) + td(md(x.PRZWNER_PRESNATN_DE)) +
-    td(link(x.PBLANC_URL, '청약홈')) + '</tr>';
+    td(mgHtml(x._mg), 1) + td(link(x.PBLANC_URL, '청약홈')) + '</tr>';
 }
-const SUB_HEAD = ['지역', '단지명', '공급 ', '청약접수', '당첨발표', '원문'];
+const SUB_HEAD = ['지역', '단지명', '공급 ', '청약접수', '당첨발표', '안전마진 ', '원문'];
 
+function condRows(x) {
+  const sido = esc(x.SUBSCRPT_AREA_CODE_NM), metro = ['서울', '경기', '인천'].includes(x.SUBSCRPT_AREA_CODE_NM), hot = x.SPECLT_RDN_EARTH_AT === 'Y';
+  const home = `${sido} 거주 만 19세 이상 · ${sido} 거주자가 먼저, 다음이 다른 지역 거주자예요 (거주기간은 공고 확인)`;
+  const bank = hot ? '주택청약종합저축 가입 후 2년 경과 (투기과열지구)' : metro ? '주택청약종합저축 가입 후 1년 경과 (청약과열지역이면 2년)' : '주택청약종합저축 가입 후 6개월 경과 (청약과열지역이면 2년)';
+  const cnt = hot ? '24회' : metro ? '12회' : '6회';
+  const lim = hot ? '투기과열지구라서 세대주만 1순위예요. 세대원, 5년 안에 다른 주택에 당첨된 세대는 2순위예요.' : '투기과열지구·청약과열지역이면 세대주만 1순위, 5년 안에 다른 주택에 당첨된 세대는 2순위예요.';
+  if (x.REMND) return [['신청 자격', '거주지(해당 시·도 또는 수도권)·무주택·세대주 요건이 공고마다 달라요'], ['청약통장', '통장 없이 신청하는 경우가 많아요 (공고 확인)']];
+  if (x.HOUSE_SECD_NM.includes('신혼희망타운')) return [
+    ['대상', '신혼부부·예비신혼부부·한부모(6세 이하 자녀)인 무주택 세대구성원'],
+    ['청약통장', '주택청약종합저축 가입 6개월 경과 + 6회 이상 납입'],
+    ['소득', '도시근로자 월평균소득 130% 이하 (맞벌이 200% 이하)'], ['자산', '총자산 기준이 있어요 (공고 확인)'], ['거주지', '해당 시·도 거주기간이 배점에 들어가요 (공고 확인)']];
+  if (x.HOUSE_DTL_SECD_NM === '국민') return [
+    ['거주지', home], ['무주택', '세대구성원 전원이 주택·분양권이 없어야 해요'], ['세대주', lim],
+    ['청약통장', bank], ['납입 횟수', `연체 없이 ${cnt} 이상 납입 (예치금이 아니라 납입 횟수를 봐요)`], ['특별공급', '소득·자산 기준이 따로 있어요 (공고 확인)']];
+  return [
+    ['거주지', home], ['무주택', '일반공급은 무주택이 필수는 아니에요. 가점제는 무주택 기간이 점수에 들어가요'], ['세대주', lim],
+    ['청약통장', bank],
+    ['예치금', '전용 85㎡ 이하 서울·부산 300 / 기타 광역시 250 / 그 외 200만원<br>102㎡ 이하 600 / 400 / 300만원<br>135㎡ 이하 1,000 / 700 / 400만원<br>모든 면적 1,500 / 1,000 / 500만원']];
+}
 function subDetail(x, models, today) {
   const sched = [
     ['모집공고일', normDate(x.RCRIT_PBLANC_DE)],
     ['특별공급 접수', [x.SPSPLY_RCEPT_BGNDE, x.SPSPLY_RCEPT_ENDDE]],
+    ['청약 접수', [x.SUBSCRPT_RCEPT_BGNDE, x.SUBSCRPT_RCEPT_ENDDE]],
     ['1순위 해당지역', [x.GNRL_RNK1_CRSPAREA_RCPTDE, x.GNRL_RNK1_CRSPAREA_ENDDE]],
     ['1순위 경기지역', [x.GNRL_RNK1_ETC_GG_RCPTDE, x.GNRL_RNK1_ETC_GG_ENDDE]],
     ['1순위 기타지역', [x.GNRL_RNK1_ETC_AREA_RCPTDE, x.GNRL_RNK1_ETC_AREA_ENDDE]],
@@ -535,18 +599,22 @@ function subDetail(x, models, today) {
     ['입주예정', x.MVN_PREARNGE_YM ? `${x.MVN_PREARNGE_YM.slice(0, 4)}년 ${+x.MVN_PREARNGE_YM.slice(4)}월` : ''], ['문의처', x.MDHS_TELNO],
     ['투기과열지구', yn(x.SPECLT_RDN_EARTH_AT)], ['조정대상지역', yn(x.MDAT_TRGET_AREA_SECD)], ['분양가상한제', yn(x.PARCPRC_ULS_AT)],
   ].filter(([, v]) => v);
-  const kv = (rows) => table(['항목', '내용'], rows.map(([k, v]) => '<tr>' + td(k) + td(esc(v)) + '</tr>'));
+  const kv = (rows) => table(['항목', '내용'], rows.map(([k, v]) => '<tr>' + td(k) + td(esc(v)) + '</tr>'), 'kv');
   const n = (v) => comma(+v || 0);
   const body = `<p class="hint"><a href="/">홈</a> › <a href="/subscription/">청약 일정</a> › ${esc(x.SUBSCRPT_AREA_CODE_NM)}</p>
-<h1>${esc(x.HOUSE_NM)} 청약 일정·분양가</h1>
-<p class="lead">${esc(x.HSSPLY_ADRES)} · 청약접수 ${esc(normDate(x.RCEPT_BGNDE))} ~ ${esc(normDate(x.RCEPT_ENDDE))} · 당첨발표 ${esc(normDate(x.PRZWNER_PRESNATN_DE) || '-')}</p>
+<h1>${esc(x.HOUSE_NM)} 청약 일정·분양가${x.REMND ? ' (' + esc(x.HOUSE_SECD_NM) + ')' : ''}</h1>
+<p class="lead">${esc(x.HSSPLY_ADRES)}</p>
+<div class="keydates"><div><span>청약 접수</span><b>${esc(normDate(x.RCEPT_BGNDE))} ~ ${esc(normDate(x.RCEPT_ENDDE))}</b></div><div><span>당첨자 발표</span><b>${esc(normDate(x.PRZWNER_PRESNATN_DE) || '-')}</b></div></div>
 <p>${link(x.PBLANC_URL, '👉 청약홈 모집공고 원문 보기')}${x.HMPG_ADRES ? ' · ' + link(/^https?:/.test(x.HMPG_ADRES) ? x.HMPG_ADRES : 'http://' + x.HMPG_ADRES, '분양 홈페이지') : ''}</p>
+<h2>청약 조건 (간단 정리)</h2>${table(['항목', '내용'], condRows(x).map(([k, v]) => '<tr>' + td(k) + td(v) + '</tr>'), 'kv')}<p class="hint">청약홈 안내 기준 요약이에요. 특별공급과 단지별 특례는 달라서 모집공고 원문 확인이 꼭 필요해요.</p>
 <h2>청약 일정</h2>${kv(sched)}
-<h2>주택형별 공급·분양가</h2>${models ? table(['주택형', '공급면적㎡ ', '일반공급 ', '특별공급 ', '분양최고가 '], models.map((m) => '<tr>' +
-    td(esc(m.HOUSE_TY)) + td(esc(m.SUPLY_AR), 1) + td(n(m.SUPLY_HSHLDCO), 1) + td(n(m.SPSPLY_HSHLDCO), 1) + td(toMan(m.LTTOT_TOP_AMOUNT) ? fmtWon(toMan(m.LTTOT_TOP_AMOUNT)) : '-', 1) + '</tr>'))
+<h2>주택형별 공급·분양가·안전마진</h2>${models ? table(['주택형', '공급면적㎡ ', '일반공급 ', '특별공급 ', '분양최고가 ', '주변 평균가 ', '안전마진 '], models.map((m, i) => { const g = (x._mgs || [])[i]; return '<tr>' +
+    td(esc(m.HOUSE_TY)) + td(esc(m.SUPLY_AR), 1) + td(n(m.SUPLY_HSHLDCO), 1) + td(n(m.SPSPLY_HSHLDCO), 1) + td(toMan(m.LTTOT_TOP_AMOUNT) ? fmtWon(toMan(m.LTTOT_TOP_AMOUNT)) : '-', 1) +
+    td(g ? `${fmtWon(g.avg)} (${g.n}건${g.conv ? ', 평형 환산' : ''})` : '-', 1) + td(mgHtml(g), 1) + '</tr>'; }))
     : '<p class="hint">주택형 정보를 불러오지 못했어요. 원문 공고를 확인하세요.</p>'}
+<p class="hint">안전마진 = 같은 시군구 · 비슷한 연식(준공 ${(x._yr || [])[0]}~${(x._yr || [])[1]}년, 입주예정 연도 ±5년) 아파트의 최근 12개월 매매 실거래 평균가 − 분양최고가 (억 원). 같은 평형(전용면적 ±2㎡) 거래가 3건 이상이면 그 평균을, 부족하면 전용 ±20㎡ 안 거래의 ㎡당 평균가에 분양 전용면적을 곱해 환산해요('평형 환산'). 빨강 플러스면 분양가가 주변 평균보다 낮고, 파랑 마이너스면 높다는 뜻이에요. 조건에 맞는 거래가 3건 미만이거나 준공연도를 알 수 없으면 '-'로 표시해요. 입지 차이·옵션·확장비, 앞으로의 시세 변동은 반영하지 않은 단순 참고치예요.</p>
 <h2>단지 정보</h2>${kv(info)}
-<p>내 청약 가점이 궁금하면 <a href="${CALC}/subscription/">청약 가점 계산기</a>, 가점 계산법은 <a href="${benefitSub(today)}">혜택 알리미 청약 가점 정리</a>, 분양가 기준 세금은 <a href="${CALC}/acquisition-tax/">취득세 계산기</a>로 확인하세요.</p>`;
+<p>내 청약 가점이 궁금하면 <a href="${CALC}/subscription/">청약 가점 계산기</a>, 가점 계산법은 <a href="${benefitSub(today)}">혜택 알리미 청약 가점 정리</a>, 계약금·중도금·잔금 일정은 <a href="${CALC}/down-payment/">청약 중도금 계산기</a>, 분양가 기준 세금은 <a href="${CALC}/acquisition-tax/">취득세 계산기</a>로 확인하세요.</p>`;
   return page({ title: `${x.HOUSE_NM} 청약 일정·분양가 | 부동산 알리미`, p: `/subscription/${x.HOUSE_MANAGE_NO}/`, body,
     desc: `${x.HOUSE_NM} (${x.SUBSCRPT_AREA_CODE_NM}) 청약 접수 ${normDate(x.RCEPT_BGNDE)}~${normDate(x.RCEPT_ENDDE)}, 당첨자 발표 ${normDate(x.PRZWNER_PRESNATN_DE)}. 주택형별 공급세대와 분양가.` });
 }
@@ -576,12 +644,12 @@ ${lag >= 0 ? `<p class="hint">공개 ${ymd2(s)} · ${lag ? `계약 후 ${lag}일
 ` : ''}<ul class="chips sm"><li>${esc(f)}층</li><li>전용 ${ar}㎡ (약 ${pyeong(ar)}평형)</li></ul>
 <dl class="kv"><dt>이전 최고가</dt><dd>${fmtWon(prev)} <span class="hint">· ${ymd2(pd)} 계약</span></dd></dl></div></li>`;
 }
-function recSection(recs, collecting, sidos, yr) { // 자료는 /data/rec.json (빌드 때 생성), 카드는 20장씩 그린다
+function recSection(recs, collecting, sidos, yr) { // 자료는 /data/rec.json (빌드 때 생성), 카드는 상위 5장만 그린다
   const note = (k) => collecting[k].length ? `과거 데이터 수집 중(최근 ${collecting[k].minCov}개월 기준)인 ${collecting[k].length}곳은 빠져 있어요.` : '';
   const json = JSON.stringify({ t: recs.t.slice(0, 3000), r: recs.r.slice(0, 3000), note: { t: note('t'), r: note('r') } });
   const fns = { comma, esc, fmtWon, man, chg, chgH, pyeong, ymd2, sparkSvg, recFilter, sggOpts, recCard };
   const js = `(function(){${Object.entries(fns).map(([n, f]) => `var ${n}=${f};`).join('')}var SORT={${Object.entries(REC_SORT).map(([n, f]) => `${n}:${f}`).join(',')}};
-var D,k="t",n=20,Y=${yr},$=function(i){return document.getElementById(i)},tabs=document.querySelectorAll("#rec-tabs [data-k]"),Q=new URLSearchParams(location.search),sg0=Q.get("sgg")||"";
+var D,k="t",n=5,Y=${yr},$=function(i){return document.getElementById(i)},tabs=document.querySelectorAll("#rec-tabs [data-k]"),Q=new URLSearchParams(location.search),sg0=Q.get("sgg")||"";
 function pick(el,v){if(v&&[].some.call(el.options,function(o){return o.value===v}))el.value=v}
 pick($("rec-sido"),Q.get("sido"));pick($("rec-so"),Q.get("sort"));if(Q.get("type")==="전세")k="r";
 [].forEach.call(tabs,function(x){x.setAttribute("aria-selected",x.dataset.k===k)});
@@ -589,10 +657,10 @@ function fillSgg(){var sd=$("rec-sido").value,el=$("rec-sgg"),v=sg0||el.value;sg
 function sync(){var p=new URLSearchParams(),a=[["sido",$("rec-sido").value],["sgg",$("rec-sgg").value],["type",k==="r"?"전세":""],["sort",$("rec-so").value==="rate"?"":$("rec-so").value]];a.forEach(function(e){if(e[1])p.set(e[0],e[1])});p=p.toString();try{history.replaceState(null,"",location.pathname+(p?"?"+p:"")+location.hash)}catch(e){}}
 function draw(){if(!D)return;sync();var L=recFilter(D[k],$("rec-sido").value,$("rec-sgg").value).sort(SORT[$("rec-so").value]);
 $("rec-note").textContent=D.note[k];$("rec-list").innerHTML=L.slice(0,n).map(function(x,i){return recCard(x,i,k,Y)}).join("");
-$("rec-empty").hidden=L.length>0;$("rec-more").hidden=L.length<=n}
-function reset(){n=20;draw()}
+$("rec-empty").hidden=L.length>0}
+function reset(){draw()}
 [].forEach.call(tabs,function(b){b.onclick=function(){k=b.dataset.k;[].forEach.call(tabs,function(x){x.setAttribute("aria-selected",x===b)});fillSgg();reset()}});
-$("rec-sido").onchange=function(){$("rec-sgg").value="";fillSgg();reset()};$("rec-sgg").onchange=$("rec-so").onchange=reset;$("rec-more").onclick=function(){n+=20;draw()};
+$("rec-sido").onchange=function(){$("rec-sgg").value="";fillSgg();reset()};$("rec-sgg").onchange=$("rec-so").onchange=reset;
 fetch("/data/rec.json").then(function(r){return r.json()}).then(function(j){D=j;fillSgg();draw()}).catch(function(){$("rec-note").textContent="신고가 자료를 불러오지 못했어요."})})();`;
   return { json, html: `<h2>🔥 최근 신고가</h2>
 <p class="hint">최근 14일 계약 중 같은 단지·같은 전용면적(㎡ 반올림)에서 그 전 최고가를 넘은 거래예요. 매매는 해제 거래, 전세는 월세를 뺐어요. 그래프 = 월별 중위가 추이(최대 3년).</p>
@@ -603,7 +671,6 @@ fetch("/data/rec.json").then(function(r){return r.json()}).then(function(j){D=j;
 <p class="hint" id="rec-note"></p>
 <ol class="deals" id="rec-list"></ol>
 <p id="rec-empty" class="hint" hidden>해당 거래가 없어요.</p>
-<button type="button" id="rec-more" class="more" hidden>더 보기</button>
 <script>${js.replace(/<\/script/gi, '<\\/script')}</script>` };
 }
 
@@ -643,19 +710,25 @@ async function main() {
 
   // 2) 청약홈 APT 분양정보 + 주택형
   const cached = (k, v) => { if (!raw[k]) console.warn(`⚠️ 캐시에 ${k} 없음 — 빈 값으로 그림`); return raw[k] || v; };
-  const subs = raw ? cached('subs', []) : (await odcloud('getAPTLttotPblancDetail', { 'cond[RCRIT_PBLANC_DE::GTE]': since }, 'applyhome_detail.json'))
-    .filter((x) => x.HOUSE_MANAGE_NO);
+  const remnd = (x) => ({ ...x, REMND: 1, RCEPT_BGNDE: x.SUBSCRPT_RCEPT_BGNDE, RCEPT_ENDDE: x.SUBSCRPT_RCEPT_ENDDE }); // 무순위·불법행위 재공급 → 같은 모양으로
+  const subs = raw ? cached('subs', []) : [
+    ...await odcloud('getAPTLttotPblancDetail', { 'cond[RCRIT_PBLANC_DE::GTE]': since }, 'applyhome_detail.json'),
+    ...(await odcloud('getRemndrLttotPblancDetail', { 'cond[RCRIT_PBLANC_DE::GTE]': since }, 'applyhome_remndr.json')).map(remnd),
+  ].filter((x) => x.HOUSE_MANAGE_NO);
   const models = raw ? cached('models', {}) : {};
   if (!raw) await pool(subs, FIX ? 1 : 4, async (x) => {
     try {
-      models[x.HOUSE_MANAGE_NO] = await odcloud('getAPTLttotPblancMdl', { 'cond[HOUSE_MANAGE_NO::EQ]': x.HOUSE_MANAGE_NO, 'cond[PBLANC_NO::EQ]': x.PBLANC_NO }, `applyhome_mdl_${x.HOUSE_MANAGE_NO}.json`);
+      models[x.HOUSE_MANAGE_NO] = await odcloud(x.REMND ? 'getRemndrLttotPblancMdl' : 'getAPTLttotPblancMdl', { 'cond[HOUSE_MANAGE_NO::EQ]': x.HOUSE_MANAGE_NO, 'cond[PBLANC_NO::EQ]': x.PBLANC_NO }, `applyhome_mdl_${x.HOUSE_MANAGE_NO}.json`);
     } catch (e) { if (e.fatal) throw e; console.warn('⚠️ 주택형', x.HOUSE_NM, e.message); }
   });
 
   // 3) LH 분양·임대 공고 (토지·상가 제외)
   const d8 = (s) => s.replace(/-/g, '');
   const lh = raw ? cached('lh', []) : (await lhNotices(d8(since), d8(today))).filter((x) => !['01', '22'].includes(x.UPP_AIS_TP_CD));
-  if (!RO) { fs.mkdirSync(HIST, { recursive: true }); fs.writeFileSync(RAWF, JSON.stringify({ data, subs, models, lh })); }
+  // 3-1) 임대주택 알리미: 마이홈포털 모집공고 + 청약홈 공공지원민간임대
+  const myhome = raw ? cached('myhome', []) : await myhomeNotices();
+  const pubRent = raw ? cached('pubRent', []) : await odcloud('getPblPvtRentLttotPblancDetail', { 'cond[RCRIT_PBLANC_DE::GTE]': since }, 'applyhome_pubrent.json');
+  if (!RO) { fs.mkdirSync(HIST, { recursive: true }); fs.writeFileSync(RAWF, JSON.stringify({ data, subs, models, lh, myhome, pubRent })); }
 
   // ---------- 쓰기 ----------
   fs.rmSync(OUT, { recursive: true, force: true });
@@ -678,17 +751,19 @@ async function main() {
   // 1-1) 저장소 갱신 · 신고가 · 단지 페이지(/apt/{aptSeq}/) — 최근 두 달을 저장소에 덮어쓰고, 각 거래를 그보다 이른 거래와 비교
   const since14 = new Date(kst.getTime() - 14 * 86400e3).toISOString().slice(0, 10);
   const recs = { t: [], r: [] }, events = [];
-  const openSubs = subs.filter((x) => normDate(x.PRZWNER_PRESNATN_DE || x.RCEPT_ENDDE) >= today);
+  const openSubs = subs.filter((x) => normDate(x.RCEPT_ENDDE) >= today);
   const lhOpenAll = lh.filter((x) => normDate(x.CLSG_DT) >= today);
   for (const r of regions) {
     r.sidoShort = SIDO_SHORT[r.sido] || r.sido;
     r.subsHere = openSubs.filter((x) => (x.HSSPLY_ADRES || '').includes(r.sido.slice(0, 2)) && (x.HSSPLY_ADRES || '').includes(r.name)).slice(0, 5);
     r.lhHere = lhOpenAll.filter((x) => (x.CNP_CD_NM || '').slice(0, 2) === r.sido.slice(0, 2)).slice(0, 5);
   }
-  let nApt = 0; const aptN = {};
+  let nApt = 0; const aptN = {}, histY = {};
   for (const r of regions) {
     const h = FIX ? emptyHist() : loadHist(r.code), d = data[r.code];
     d.rec = {}; d.cov = {}; const mine = [];
+    h.y = { ...h.y }; for (const ym of months) for (const row of [...(d.trade[ym] || []), ...(d.rent[ym] || [])]) if (+row.buildYear > 0 && row.aptSeq) h.y[row.aptSeq.trim()] = +row.buildYear;
+    histY[r.code] = h.y;
     for (const kind of ['t', 'r']) {
       const H = h[kind], src = d[kind === 't' ? 'trade' : 'rent'];
       pruneHist(H, months36);
@@ -827,6 +902,41 @@ ${Object.entries(bySido).map(([sc, rs]) => `<h2><a href="/r/${sc}/">${esc(rs[0].
       desc: `${dLabel} 아파트 실거래: 매매 ${T.length}건, 신고가 ${T.filter(([o]) => o.r).length}건, 전세 ${J.length}건.${topRec ? ` 최고 신고가 ${topRec[0].a} ${fmtWon(topRec[0].p)}.` : ''} 시도별 건수, 상승·하락 TOP 10, 전세가율.`,
       ld: { '@context': 'https://schema.org', '@graph': [crumbs([['홈', '/'], ['실거래 리포트', '/report/'], [today, `/report/${today}/`]]), { '@type': 'Article', headline: `${dLabel} 아파트 실거래 리포트`, datePublished: today, dateModified: today, author: { '@type': 'Organization', name: '부동산 알리미' } }] } };
     if (!RO) { fs.mkdirSync(RD, { recursive: true }); fs.writeFileSync(path.join(RD, today + '.json'), JSON.stringify(rep)); }
+    // 네이버 카페 "아름다운 내집갖기" 오늘의 실거래가 게시판용 수도권 글 → history/cafe/YYYY-MM-DD.json (cafe.js가 09시에 올림)
+    {
+      const SD = [['11', '서울'], ['28', '인천'], ['41', '경기']];
+      const cap = T.filter(([, r]) => SD.some(([c]) => r.code.startsWith(c)));
+      const eok = (p) => (p >= 10000 ? `${+(p / 10000).toFixed(2)}억` : `${comma(p)}만`);
+      const deal = ([o]) => `${esc(o.a)} ${eok(o.p)}${o.r ? ' <b style="color:#d33">신고가</b>' : ''}`;
+      const recs = cap.filter(([o]) => o.r).sort((a, b) => b[0].p - a[0].p);
+      const capsC = [], secs = [];
+      for (const [sc, sn] of SD) {
+        const here = cap.filter(([, r]) => r.code.startsWith(sc));
+        if (!here.length) continue;
+        const byR = [...new Set(here.map(([, r]) => r))].map((r) => [r, here.filter(([, x]) => x === r).sort((a, b) => b[0].p - a[0].p)]).sort((a, b) => b[1].length - a[1].length);
+        capsC.push(`/r/${byR[0][0].code}/`);
+        secs.push(`<p><b>▶ ${sn} 오늘 아파트 매매 ${here.length}건</b> · <a href="${SITE}/r/${sc}/">${sn} 시군구별 보기</a></p>` +
+          byR.slice(0, 6).map(([r, ds]) => `<p>· <a href="${SITE}/r/${r.code}/">${esc(r.name)} ${ds.length}건</a> ${ds.slice(0, 5).map(deal).join(', ')}${ds.length > 5 ? ' 등' : ''}</p>`).join(''));
+      }
+      if (!FIX && cap.length) { // --from-cache로도 다시 만들 수 있게 FIX만 막는다
+        const top = [...recs, ...cap.filter(([o]) => !o.r).sort((a, b) => b[0].p - a[0].p)].slice(0, 4).map(([o]) => `${o.a} ${eok(o.p)}${o.r ? ' 신고가' : ''}`);
+        let subject = `[${+today.slice(5, 7)}/${+today.slice(8)}] 서울·인천·경기 아파트 실거래 ${cap.length}건${recs.length ? `, 신고가 ${recs.length}건` : ''} - ${top.join(', ')}`;
+        if (subject.length > 95) subject = subject.slice(0, 94) + '…';
+        const html = `<p><b>[${today.replace(/-/g, '.')}] 서울·인천·경기 아파트 실거래</b></p>
+<p>국토교통부에 새로 공개된 거래 기준(매일 05시 수집) · 매매 ${cap.length}건 · 신고가 ${recs.length}건</p><p>&nbsp;</p>
+${recs.length ? `<p><b>▶ 🔥 오늘의 수도권 신고가</b></p>${recs.slice(0, 10).map(([o, r]) => `<p>· ${esc(r.sidoShort)} ${esc(r.name)} ${o.q ? `<a href="${SITE}/apt/${esc(o.q)}/">${esc(o.a)}</a>` : esc(o.a)} ${Math.round(o.ar)}㎡ <b>${eok(o.p)}</b> (이전 최고 ${eok(o.hi[0])})</p>`).join('')}<p>&nbsp;</p>` : ''}
+${secs.join('<p>&nbsp;</p>')}<p>&nbsp;</p>
+<p><b>▶ 더 보기</b></p>
+<p><a href="${SITE}/report/${today}/">- 오늘의 전국 실거래 리포트 (신고가·상승·하락 TOP 10)</a></p>
+<p><a href="${SITE}/today/">- 전국 시군구별 오늘 실거래가</a></p>
+<p>&nbsp;</p><p><b>▶ 집 살 때·구할 때 참고 (한눈 계산기)</b></p>
+${[['loan', '주택담보대출 한도·이자 계산기'], ['acquisition-tax', '취득세 계산기'], ['brokerage', '중개수수료(복비) 계산기'], ['jeonse-loan', '전세대출 계산기'], ['rent', '전월세 전환 계산기'], ['capital-gains', '양도소득세 계산기'], ['subscription', '청약 가점 계산기']].map(([u, n]) => `<p><a href="https://calc.hanbogi.com/${u}/">- ${n}</a></p>`).join('')}<p>&nbsp;</p>
+<p style="color:#888">※ 실거래가는 신고 기준이라 해제·정정으로 바뀔 수 있어요. 매일 아침 9시에 올려요.</p>`;
+        const CD = path.join(HIST, 'cafe');
+        fs.mkdirSync(CD, { recursive: true });
+        fs.writeFileSync(path.join(CD, today + '.json'), JSON.stringify({ date: today, subject, html, caps: capsC }));
+      }
+    }
     const saved = [rep, ...(FIX || !fs.existsSync(RD) ? [] : fs.readdirSync(RD).filter((f) => /^\d{4}-\d\d-\d\d\.json$/.test(f) && f !== today + '.json').sort().reverse().map((f) => JSON.parse(fs.readFileSync(path.join(RD, f), 'utf8'))))];
     for (const x of saved) write(x.p, page(x));
     const pub = (x) => new Date(x.p.slice(8, 18) + 'T05:00:00+09:00').toUTCString(); // /report/YYYY-MM-DD/
@@ -840,15 +950,27 @@ ${saved.slice(0, 30).map((x) => `<item><title>${esc(x.title.split(' | ')[0])}</t
       body: `<h1>아파트 실거래 리포트</h1><p class="lead">매일 05시 수집한 새 공개 거래를 한 페이지로 정리해요.</p><ul class="rec">${saved.map((x) => `<li><a href="${x.p}">${esc(x.title.split(' | ')[0])}</a> <span class="hint">${esc(x.desc.split(':')[1] || '').split('.')[0]}</span></li>`).join('')}</ul>` }));
   }
 
-  // 청약
-  const open = subs.filter((x) => normDate(x.PRZWNER_PRESNATN_DE || x.RCEPT_ENDDE) >= today).sort((a, b) => normDate(a.RCEPT_BGNDE).localeCompare(normDate(b.RCEPT_BGNDE)));
+  // 청약 — 안전마진 (저장소의 시군구별 매매 기록 사용)
+  const mgFrom = +today.replace(/-/g, '') - 10000, histT = {}; // 최근 12개월 거래
+  const regionOf = (adr) => regions.filter((r) => adr.includes(r.sido.slice(0, 2)) && adr.includes(r.name)).sort((a, b) => adr.indexOf(a.name) - adr.indexOf(b.name) || b.name.length - a.name.length)[0]; // 주소에 여러 지역이 나오면 앞에 나온 곳
+  for (const x of subs) {
+    const r = regionOf(x.HSSPLY_ADRES || ''); if (!r) continue;
+    const Hk = (histT[r.code] ||= (FIX ? emptyHist() : loadHist(r.code)).t.k);
+    const y0 = +(x.MVN_PREARNGE_YM || '').slice(0, 4) || +today.slice(0, 4) + 2, yLo = y0 - 5, yHi = Math.min(y0 + 5, +today.slice(0, 4));
+    x._mgs = (models[x.HOUSE_MANAGE_NO] || []).map((m) => safetyMargin(Hk, histY[r.code] || {}, parseFloat(m.HOUSE_TY), toMan(m.LTTOT_TOP_AMOUNT), yLo, yHi, mgFrom));
+    x._yr = [yLo, yHi];
+    x._mg = x._mgs.filter(Boolean).sort((a, b) => b.gap - a.gap)[0] || null;
+  }
+  const open = subs.filter((x) => normDate(x.RCEPT_ENDDE) >= today).sort((a, b) => normDate(a.RCEPT_BGNDE).localeCompare(normDate(b.RCEPT_BGNDE)));
   const closed = subs.filter((x) => !open.includes(x)).sort((a, b) => normDate(b.RCEPT_BGNDE).localeCompare(normDate(a.RCEPT_BGNDE)));
   write('/subscription/', page({ title: `아파트 청약 일정 ${ymLabel(months[0])} | 접수 중·예정 분양 | 부동산 알리미`, p: '/subscription/',
-    desc: `청약홈 APT 분양 공고 중 접수 중이거나 예정인 ${open.length}곳의 청약 접수 기간, 당첨자 발표일, 공급 규모. 매일 갱신.`,
+    desc: `청약홈 APT 분양·무순위·불법행위 재공급 공고 중 접수 중이거나 예정인 ${open.length}곳의 접수 기간, 당첨자 발표일, 분양가 대비 안전마진. 매일 갱신.`,
     body: `<h1>아파트 청약 일정</h1>
 <p class="lead">한국부동산원 청약홈에 올라온 APT 분양 공고예요. 접수 시작일 순으로 정리했어요. 단지명을 누르면 주택형별 분양가를 볼 수 있어요.</p>
 <p>👉 내 점수부터: <a href="${CALC}/subscription/">청약 가점 계산기</a> · <a href="${benefitSub(today)}">청약 가점 계산법 (혜택 알리미)</a></p>
-<h2>접수 중·예정 (${open.length}곳)</h2>${table(SUB_HEAD, open.map(subRow))}
+<h2>접수 중·예정 분양 (${open.filter((x) => !x.REMND).length}곳)</h2>${table(SUB_HEAD, open.filter((x) => !x.REMND).map(subRow))}
+<h2>무순위·불법행위 재공급 (${open.filter((x) => x.REMND).length}곳)</h2><p class="hint">청약통장 없이 신청하는 경우가 많고, 자격·거주지 요건은 공고마다 달라요. 원문 확인은 필수예요.</p>${table(SUB_HEAD, open.filter((x) => x.REMND).map(subRow))}
+<h2>💰 안전마진 큰 순 (접수 중·예정)</h2><p class="hint">분양가가 비슷한 연식 주변 아파트 평균 실거래가보다 얼마나 낮은지(억 원, 빨강 +) 참고용으로 계산해요. 큰 순서로 보여줘요. 기준·한계는 각 단지 페이지 하단에 있어요.</p>${table(SUB_HEAD, open.filter((x) => x._mg).sort((a, b) => b._mg.gap - a._mg.gap).slice(0, 10).map(subRow))}
 <h2>최근 마감 (${closed.length}곳)</h2>${table(SUB_HEAD, closed.map(subRow))}` }));
   for (const x of subs) write(`/subscription/${x.HOUSE_MANAGE_NO}/`, subDetail(x, models[x.HOUSE_MANAGE_NO], today));
 
@@ -858,12 +980,32 @@ ${saved.slice(0, 30).map((x) => `<item><title>${esc(x.title.split(' | ')[0])}</t
   const lhOpen = lh.filter((x) => normDate(x.CLSG_DT) >= today).sort((a, b) => normDate(a.CLSG_DT).localeCompare(normDate(b.CLSG_DT)));
   const lhClosed = lh.filter((x) => !lhOpen.includes(x)).sort((a, b) => normDate(b.PAN_NT_ST_DT).localeCompare(normDate(a.PAN_NT_ST_DT)));
   const LH_HEAD = ['공고명', '지역', '유형', '상태', '게시일', '마감일'];
+  const lhSido = (x) => rental.sidoShort(x.CNP_CD_NM), lhCnt = {};
+  for (const x of lhOpen) lhCnt[lhSido(x)] = (lhCnt[lhSido(x)] || 0) + 1;
+  const lhChips = '<h2>지역별 보기</h2><ul class="chips">' + rental.SIDOS.map((z) => `<li><a href="/lh/r/${z[1]}/">${z[0]} <span class="c">${lhCnt[z[0]] || 0}건</span></a></li>`).join('') + '</ul>';
+  const lhLists = (o, c) => `<h2>마감 전 (${o.length}건, 마감 임박순)</h2>${table(LH_HEAD, o.map(lhRow))}\n<h2>마감 (${c.length}건)</h2>${table(LH_HEAD, c.map(lhRow))}`;
   write('/lh/', page({ title: `LH 분양·임대 공고 ${ymLabel(months[0])} | 행복주택·국민임대·공공분양 | 부동산 알리미`, p: '/lh/',
     desc: `LH청약플러스 분양·임대 공고 ${lh.length}건 (마감 전 ${lhOpen.length}건). 공고명, 지역, 유형, 게시일, 마감일을 매일 갱신.`,
     body: `<h1>LH 분양·임대 공고</h1>
 <p class="lead">한국토지주택공사(LH)가 최근 두 달 게시한 분양주택·임대주택·신혼희망타운 공고예요 (토지·상가 제외). 공고명을 누르면 LH청약플러스 원문으로 가요.</p>
-<h2>마감 전 (${lhOpen.length}건, 마감 임박순)</h2>${table(LH_HEAD, lhOpen.map(lhRow))}
-<h2>마감 (${lhClosed.length}건)</h2>${table(LH_HEAD, lhClosed.map(lhRow))}` }));
+${lhChips}
+${lhLists(lhOpen, lhClosed)}` }));
+  for (const z of rental.SIDOS) {
+    const o = lhOpen.filter((x) => lhSido(x) === z[0]), c = lhClosed.filter((x) => lhSido(x) === z[0]);
+    write(`/lh/r/${z[1]}/`, page({ title: `${z[0]} LH 분양·임대 공고 ${ymLabel(months[0])} | 마감 전 ${o.length}건 | 부동산 알리미`, p: `/lh/r/${z[1]}/`, noindex: !o.length && !c.length,
+      desc: `${z[0]} 지역 LH청약플러스 분양·임대 공고 ${o.length + c.length}건 (마감 전 ${o.length}건). 공고명, 유형, 게시일, 마감일을 매일 갱신.`,
+      ld: { '@context': 'https://schema.org', ...crumbs([['홈', '/'], ['LH 분양·임대 공고', '/lh/'], [z[0], `/lh/r/${z[1]}/`]]) },
+      body: `<p class="hint"><a href="/">홈</a> › <a href="/lh/">LH 분양·임대 공고</a> › ${z[0]}</p><h1>${z[0]} LH 분양·임대 공고</h1>
+<p class="lead">${z[0]} 지역 LH 공고예요. 여러 지역에 걸친 공고(예: '${z[0]} 외')도 포함해요. 전국 단위 공고는 <a href="/lh/">전체 목록</a>에서 볼 수 있어요.</p>
+${lhChips}
+${lhLists(o, c)}` }), !o.length && !c.length);
+  }
+
+  // 임대주택 알리미 (/rental/)
+  const rentals = rental.normalize(myhome, pubRent, today);
+  const RH = { esc, table, td, link, md, comma, CALC, GRANT: 'https://grant.hanbogi.com', year: today.slice(0, 4) };
+  for (const pg of rental.pages(rentals, RH)) write(pg.p, page({ title: pg.title, desc: pg.desc, p: pg.p, body: pg.body, noindex: pg.noindex, ld: { '@context': 'https://schema.org', ...crumbs(pg.crumbs) } }), pg.noindex);
+  const rentOpen = rentals.filter((n) => n.status === '접수중');
 
   // 홈
   const recHome = recSection(recs, collecting, sidos, +today.slice(0, 4));
@@ -878,10 +1020,12 @@ ${recHome.html}
 <p><a class="cta" href="/today/">📋 오늘 실거래가 — 시군구별 새로 공개된 매매·전세·월세, 신고가·상승·하락·해제 거래 보기 →</a></p>
 <h2>🏢 지역별 아파트 실거래가 (${months.map(ymLabel).join('·')})</h2>
 <ul class="chips">${sidos.map((s) => `<li><a href="/apt/${s.code}/">${esc(s.name)} <span class="c">${comma(s.nT)}건</span></a></li>`).join('')}</ul>
-<h2>📝 접수 중·예정 청약 (${open.length}곳)</h2>${table(SUB_HEAD, open.slice(0, 8).map(subRow))}
+<h2>📝 접수 중·예정 청약 (${open.length}곳, 무순위·재공급 ${open.filter((x) => x.REMND).length}곳 포함)</h2>${table(SUB_HEAD, open.slice(0, 8).map(subRow))}
 <p><a href="/subscription/">청약 일정 전체 보기 →</a></p>
 <h2>🏠 마감 전 LH 공고 (${lhOpen.length}건)</h2>${table(LH_HEAD, lhOpen.slice(0, 8).map(lhRow))}
-<p><a href="/lh/">LH 공고 전체 보기 →</a></p>` }));
+<p><a href="/lh/">LH 공고 전체 보기 →</a></p>
+<h2>🏘️ 접수 중 임대주택 (${rentOpen.length}건)</h2>${table(rental.HEAD, rentOpen.slice(0, 6).map((n) => rental.row(n, RH)))}
+<p><a class="cta" href="/rental/">🏘️ 임대주택 알리미 — 행복주택·국민임대·매입임대, 내 조건으로 찾기 →</a></p>` }));
 
   write('/privacy.html', page({ title: '개인정보처리방침 | 부동산 알리미', p: '/privacy.html', desc: '부동산 알리미 개인정보처리방침',
     body: `<h1>개인정보처리방침</h1><div class="card">
@@ -895,7 +1039,8 @@ ${recHome.html}
 <h2>데이터 출처</h2><ul>
 <li>아파트 매매·전월세 실거래가: 국토교통부 실거래가 공개시스템 (공공데이터포털 API)</li>
 <li>APT 분양 청약 일정·주택형별 분양가: 한국부동산원 청약홈 (공공데이터포털 API)</li>
-<li>분양·임대 공고: 한국토지주택공사(LH) 청약플러스 (공공데이터포털 API)</li></ul>
+<li>분양·임대 공고: 한국토지주택공사(LH) 청약플러스 (공공데이터포털 API)</li>
+<li>공공임대 모집공고(임대주택 알리미): 국토교통부 마이홈포털·청약홈 공공지원민간임대 (공공데이터포털 API)</li></ul>
 <h2>갱신 주기</h2><p>매일 새벽 05시(KST)에 최근 두 달 자료를 다시 받아 모든 페이지를 새로 만들어요. 각 페이지 아래에 기준 시각이 적혀 있어요.</p>
 <h2>신고가 기준</h2><p>같은 단지·같은 전용면적(㎡ 반올림)에서 <b>계약일이 더 이른 거래(최대 3년)</b>의 최고가보다 비싼 거래를 신고가로 봐요. 이전 거래가 없는 첫 거래는 신고가가 아니에요. 매매는 계약 해제 거래를, 전세는 월세(월세 0원 초과) 거래를 빼고 비교해요. 같은 값은 '최고가 동률'로 따로 표시해요.</p>
 <h2>면책</h2><p>모든 정보는 참고용이에요. 실거래가는 신고 기준이라 해제·정정 신고로 나중에 바뀌거나 빠질 수 있고, 청약·LH 일정도 바뀔 수 있어요. 투자·계약 판단 전에는 반드시 원문 공고와 공식 자료를 확인하세요. 이 정보로 생긴 손해에 대해 운영자는 책임지지 않아요.</p>
@@ -918,5 +1063,5 @@ ${recHome.html}
   console.log('API 호출 수:', FIX ? '(fixtures)' : CACHE ? '(캐시, 0회)' : JSON.stringify(calls));
 }
 
-module.exports = { REC_SORT, recCard, recFilter, sggOpts, dealId, ymd2, recSection, fmtWon, median, normDate, areaBand, parseRtms, toMan, recKey, recPrice, putMonth, priorStats, findRecords, dealRows, chg, pct, jeonseMedian, pruneHist, emptyHist, loadHist, saveHist, rtms, calls, pool, RELIABLE, HIST };
+module.exports = { safetyMargin, mgText, REC_SORT, recCard, recFilter, sggOpts, dealId, ymd2, recSection, fmtWon, median, normDate, areaBand, parseRtms, toMan, recKey, recPrice, putMonth, priorStats, findRecords, dealRows, chg, pct, jeonseMedian, pruneHist, emptyHist, loadHist, saveHist, rtms, calls, pool, RELIABLE, HIST };
 if (require.main === module) main().catch((e) => { console.error('❌ 빌드 실패:', e.message); process.exit(1); });
