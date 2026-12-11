@@ -18,8 +18,11 @@ const CAP = +process.env.CAP || 4000; // API별 1회 실행 호출 상한 (일�
 const FATAL_CODES = new Set(['12', '20', '21', '22', '30', '31', '32']); // 서비스 없음·접근거부·키 문제·한도 초과
 const BANDS = ['60㎡ 이하', '60~85㎡', '85~135㎡', '135㎡ 초과'];
 const ROW_LIMIT = 200; // 월별 표에 보여줄 최대 거래 수
-const APT_MIN = 5; // 단지 페이지 색인 기준: 최근 3년 매매+전세 건수
+const APT_MIN = 10; // 단지 페이지 색인 기준: 최근 3년 매매+전세 건수 (2026-11-04: 5→10, 5~9건 단지 1,009곳은 표 몇 줄뿐인 얇은 페이지라 noindex)
+const R_MIN = 3; // 2026-11-04: /r/시군구/ 탭 페이지 색인 기준 거래 수 — 0~2건은 카드 한두 장뿐이라 noindex·사이트맵 제외(주소는 그대로 열림)
 const APT_HOT = 5000; // sitemap-apt-hot.xml 에 넣을 거래 많은 단지 수
+// 2026-11-21 사용자 결정: 부동산 알리미는 검색 노출 최소화(유입은 네이버 카페). 이 목록만 색인·사이트맵, 나머지는 전부 noindex,follow(페이지는 그대로 열림). 되돌리려면 이 줄과 page()·write()의 SEARCH_KEEP 조건을 지운다.
+const SEARCH_KEEP = new Set(['/', '/about.html', '/today/', '/subscription/', '/lh/', '/rental/']); // 검색어와 맞는 대표 페이지만(11/21)
 
 // ---------- 순수 함수 (test.js에서 검사) ----------
 const comma = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
@@ -370,7 +373,7 @@ ${lhHere.length ? `<h2>🏠 ${esc(reg.sido)} LH 공고</h2><ul class="rec">${lhH
 <script src="/today.js" defer></script>`;
   const ld = [crumbs([['홈', '/'], ['오늘 실거래가', '/today/'], [reg.sido, `/r/${reg.code.slice(0, 2)}/`], [reg.name, base]]),
     { '@type': 'ItemList', name: title, numberOfItems: list.length, itemListElement: list.slice(0, 30).map((o, i) => ({ '@type': 'ListItem', position: i + 1, name: `${o.a} ${o.ar}㎡ ${fmtWon(o.p)}`, ...(o.q ? { url: `${SITE}/apt/${o.q}/` } : {}) })) }];
-  return { n: list.length, nrec, html: page({ price: top?.p, title: `${title} | 부동산 알리미`, p: url, desc, body, noindex: !list.length, ld: { '@context': 'https://schema.org', '@graph': ld } }) };
+  return { n: list.length, nrec, html: page({ price: top?.p, title: `${title} | 부동산 알리미`, p: url, desc, body, noindex: list.length < R_MIN, ld: { '@context': 'https://schema.org', '@graph': ld } }) };
 }
 
 // /apt/{aptSeq}/ 단지 상세: 면적별 요약·차트·이력 (저장소 36개월 + 최근 두 달 원자료)
@@ -421,7 +424,7 @@ ${subsHere.length ? `<h2>📝 ${esc(reg.name)} 청약</h2><ul class="rec">${subs
   const ld = { '@context': 'https://schema.org', '@graph': [
     { '@type': 'ApartmentComplex', name: nm, url: SITE + base, address: { '@type': 'PostalAddress', addressRegion: reg.sido, addressLocality: `${reg.name} ${umd}`, ...(road ? { streetAddress: road } : {}), addressCountry: 'KR' }, ...(by ? { additionalProperty: { '@type': 'PropertyValue', name: 'yearBuilt', value: by } } : {}) },
     crumbs([['홈', '/'], [reg.sido, `/r/${reg.code.slice(0, 2)}/`], [reg.name, `/r/${reg.code}/`], [nm, base]])] };
-  const n = nT + nJ; // 최근 3년 매매+전세 건수: 5건 미만은 얇은 페이지라 noindex(사이트맵 제외), 주소는 그대로 연다
+  const n = nT + nJ; // 최근 3년 매매+전세 건수: APT_MIN(10)건 미만은 얇은 페이지라 noindex(사이트맵 제외), 주소는 그대로 연다
   return { n, noindex: n < APT_MIN, html: page({ price: latestAll?.[0][1], noindex: n < APT_MIN, title: `${nm} 실거래가 ${lastTxt}${jrAll ? ` · 전세가율 ${jrAll}%` : ''} | ${reg.name} ${umd}`, p: base, body, ld,
     desc: `${nm}(${by ? by + '년, ' : ''}${reg.name} ${umd}) 최근 3년 매매 ${nT}건·전세 ${nJ}건 이력, 면적별 3년 최고·최저, 최근 전세 중위값과 전세가율.` }) };
 }
@@ -443,7 +446,7 @@ function page({ title, desc, p, body, noindex, ld, price }) { // price(만원) =
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(desc)}">
-<link rel="canonical" href="${SITE}${p}">${noindex ? '\n<meta name="robots" content="noindex,follow">' : ''}
+<link rel="canonical" href="${SITE}${p}">${(noindex || !SEARCH_KEEP.has(p)) ? '\n<meta name="robots" content="noindex,follow">' : ''}
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(desc)}">
 <meta property="og:url" content="${SITE}${p}">
@@ -453,7 +456,7 @@ function page({ title, desc, p, body, noindex, ld, price }) { // price(만원) =
 <link rel="alternate" type="application/rss+xml" title="부동산 알리미 실거래 리포트" href="${SITE}/rss.xml">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="icon" href="/favicon-32.png" sizes="32x32"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/style.css">${ld ? '\n' + ldScript(ld) : ''}
-<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-5424435978828190" crossorigin="anonymous"></script>
+<!-- adsense-off 2026-11-18: 애드센스 심사 중 제거, 승인 후 복원 -->
 <meta name="naver-site-verification" content="fa471c31c15624eed79795f1054ec33c0ea276b2" />
 <script async src="https://www.googletagmanager.com/gtag/js?id=G-19F8RF6971"></script><script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}gtag("js",new Date());gtag("config","G-19F8RF6971");</script>
 </head>
@@ -743,10 +746,10 @@ async function main() {
     pages++;
     const hash = require('crypto').createHash('md5').update(html.split(STAMP).join('')).digest('base64').slice(0, 12);
     seenPages[p] = pagesDb[p] && pagesDb[p][0] === hash ? pagesDb[p] : [hash, today];
-    if (!noindex) indexable.push(p);
+    if (!noindex && SEARCH_KEEP.has(p)) indexable.push(p);
   };
   fs.mkdirSync(OUT, { recursive: true });
-  for (const f of ['style.css', 'CNAME', 'today.js', 'favicon.svg', 'favicon-32.png', 'apple-touch-icon.png', 'og.png', INDEXNOW_KEY + '.txt']) fs.copyFileSync(path.join(__dirname, f), path.join(OUT, f));
+  for (const f of ['style.css', 'CNAME', 'today.js', 'favicon.svg', 'favicon-32.png', 'apple-touch-icon.png', 'og.png', 'cafe-more.png', INDEXNOW_KEY + '.txt']) fs.copyFileSync(path.join(__dirname, f), path.join(OUT, f));
 
   // 1-1) 저장소 갱신 · 신고가 · 단지 페이지(/apt/{aptSeq}/) — 최근 두 달을 저장소에 덮어쓰고, 각 거래를 그보다 이른 거래와 비교
   const since14 = new Date(kst.getTime() - 14 * 86400e3).toISOString().slice(0, 10);
@@ -841,7 +844,7 @@ ${table(['시·군·구', `${ymLabel(months[0]).slice(6)} 매매 `, '2개월 매
     r.tabs = {};
     for (const t of RTABS) {
       const pg = rTabPage(r, t, data[r.code].deals, { today, baseline, sidoRegs: bySido[r.code.slice(0, 2)], subsHere: r.subsHere, lhHere: r.lhHere });
-      write(`/r/${r.code}/${t[0]}`, pg.html, !pg.n);
+      write(`/r/${r.code}/${t[0]}`, pg.html, pg.n < R_MIN);
       r.tabs[t[0]] = pg.n;
     }
   }
@@ -902,39 +905,70 @@ ${Object.entries(bySido).map(([sc, rs]) => `<h2><a href="/r/${sc}/">${esc(rs[0].
       desc: `${dLabel} 아파트 실거래: 매매 ${T.length}건, 신고가 ${T.filter(([o]) => o.r).length}건, 전세 ${J.length}건.${topRec ? ` 최고 신고가 ${topRec[0].a} ${fmtWon(topRec[0].p)}.` : ''} 시도별 건수, 상승·하락 TOP 10, 전세가율.`,
       ld: { '@context': 'https://schema.org', '@graph': [crumbs([['홈', '/'], ['실거래 리포트', '/report/'], [today, `/report/${today}/`]]), { '@type': 'Article', headline: `${dLabel} 아파트 실거래 리포트`, datePublished: today, dateModified: today, author: { '@type': 'Organization', name: '부동산 알리미' } }] } };
     if (!RO) { fs.mkdirSync(RD, { recursive: true }); fs.writeFileSync(path.join(RD, today + '.json'), JSON.stringify(rep)); }
-    // 네이버 카페 "아름다운 내집갖기" 오늘의 실거래가 게시판용 수도권 글 → history/cafe/YYYY-MM-DD.json (cafe.js가 09시에 올림)
+    // 네이버 카페 "아름다운 내집갖기" 오늘의 실거래가 게시판용 신도시별 글 → history/cafe/YYYY-MM-DD.json (cafe.js가 09시부터 간격 두고 올림)
+    // 카페 인기글 분석(2026-10-18, 최근 300편): 송도·검단·청라처럼 지역 하나 + 단지명·가격·신고가를 제목에 줄줄이 넣은 글이 평균 조회 300, 서울·인천·경기 묶음 글은 30~50
     {
-      const SD = [['11', '서울'], ['28', '인천'], ['41', '경기']];
-      const cap = T.filter(([, r]) => SD.some(([c]) => r.code.startsWith(c)));
+      const NT = [ // [부르는 이름(일산·분당처럼 신도시를 안 붙이는 곳은 그대로), 시군구 코드, 법정동(null이면 시군구 전체)]
+        ['송도', '28185', ['송도동']], ['청라', '28275', ['청라동']], ['검단신도시', '28290', null], ['영종도', '28155', null],
+        ['동탄신도시', '41597', null], ['광교', '41117', ['이의동', '하동']], ['분당', '41135', null], ['일산', '41285', null], ['일산', '41287', null],
+        ['평촌', '41173', null], ['위례신도시', '41131', ['창곡동']], ['위례신도시', '41450', ['학암동']], ['미사', '41450', ['망월동', '풍산동', '선동']],
+        ['운정신도시', '41480', ['목동동', '야당동', '와동동', '동패동', '다율동', '상지석동']], ['김포한강신도시', '41570', ['장기동', '구래동', '마산동', '운양동']],
+        ['다산신도시', '41360', ['다산동']], ['별내', '41360', ['별내동']], ['고덕국제신도시', '41220', ['고덕동']], ['옥정신도시', '41630', ['옥정동']],
+        ['삼송·지축·향동', '41281', ['삼송동', '동산동', '지축동', '원흥동', '향동동']], ['산본', '41410', ['산본동']], ['부천 중동', '41192', ['중동', '상동']],
+      ];
+      const WEEK = [ // 요일별 올릴 곳(일~토). 카페 인기 지역(송도·검단·청라·동탄·광교·분당·일산)은 주 2회, 나머지 주 1회
+        ["광교", "분당", "삼송·지축·향동", "일산"], ["송도", "동탄신도시", "분당"], ["검단신도시", "광교", "일산", "다산신도시"], ["청라", "위례신도시", "운정신도시", "평촌"],
+        ["송도", "미사", "김포한강신도시", "산본"], ["검단신도시", "동탄신도시", "영종도", "별내"], ["청라", "고덕국제신도시", "옥정신도시", "부천 중동"]];
+      const inNT = (o, r, [, c, ds]) => r.code === c && (!ds || ds.includes(o.u));
       const eok = (p) => (p >= 10000 ? `${+(p / 10000).toFixed(2)}억` : `${comma(p)}만`);
-      const deal = ([o]) => `${esc(o.a)} ${eok(o.p)}${o.r ? ' <b style="color:#d33">신고가</b>' : ''}`;
-      const recs = cap.filter(([o]) => o.r).sort((a, b) => b[0].p - a[0].p);
-      const capsC = [], secs = [];
-      for (const [sc, sn] of SD) {
-        const here = cap.filter(([, r]) => r.code.startsWith(sc));
-        if (!here.length) continue;
-        const byR = [...new Set(here.map(([, r]) => r))].map((r) => [r, here.filter(([, x]) => x === r).sort((a, b) => b[0].p - a[0].p)]).sort((a, b) => b[1].length - a[1].length);
-        capsC.push(`/r/${byR[0][0].code}/`);
-        secs.push(`<p><b>▶ ${sn} 오늘 아파트 매매 ${here.length}건</b> · <a href="${SITE}/r/${sc}/">${sn} 시군구별 보기</a></p>` +
-          byR.slice(0, 6).map(([r, ds]) => `<p>· <a href="${SITE}/r/${r.code}/">${esc(r.name)} ${ds.length}건</a> ${ds.slice(0, 5).map(deal).join(', ')}${ds.length > 5 ? ' 등' : ''}</p>`).join(''));
-      }
-      if (!FIX && cap.length) { // --from-cache로도 다시 만들 수 있게 FIX만 막는다
-        const top = [...recs, ...cap.filter(([o]) => !o.r).sort((a, b) => b[0].p - a[0].p)].slice(0, 4).map(([o]) => `${o.a} ${eok(o.p)}${o.r ? ' 신고가' : ''}`);
-        let subject = `[${+today.slice(5, 7)}/${+today.slice(8)}] 서울·인천·경기 아파트 실거래 ${cap.length}건${recs.length ? `, 신고가 ${recs.length}건` : ''} - ${top.join(', ')}`;
-        if (subject.length > 95) subject = subject.slice(0, 94) + '…';
-        const html = `<p><b>[${today.replace(/-/g, '.')}] 서울·인천·경기 아파트 실거래</b></p>
-<p>국토교통부에 새로 공개된 거래 기준(매일 05시 수집) · 매매 ${cap.length}건 · 신고가 ${recs.length}건</p><p>&nbsp;</p>
-${recs.length ? `<p><b>▶ 🔥 오늘의 수도권 신고가</b></p>${recs.slice(0, 10).map(([o, r]) => `<p>· ${esc(r.sidoShort)} ${esc(r.name)} ${o.q ? `<a href="${SITE}/apt/${esc(o.q)}/">${esc(o.a)}</a>` : esc(o.a)} ${Math.round(o.ar)}㎡ <b>${eok(o.p)}</b> (이전 최고 ${eok(o.hi[0])})</p>`).join('')}<p>&nbsp;</p>` : ''}
-${secs.join('<p>&nbsp;</p>')}<p>&nbsp;</p>
-<p><b>▶ 더 보기</b></p>
+      const won = (p) => (p >= 10000 ? `${Math.floor(p / 10000)}억${p % 10000 ? ' ' + comma(p % 10000) + '만' : ''}` : `${comma(p)}만`);
+      const apt = (o) => (o.q ? `<a href="${SITE}/apt/${esc(o.q)}/">${esc(o.a)}</a>` : esc(o.a));
+      const row = ([o, r]) => `<tr><td>${apt(o)}${o.r ? ' <b style="color:#d33">신고가</b>' : ''}<br><span style="color:#888">${o.y ? o.y + '년 준공 / ' : ''}${esc(r.name)} ${esc(o.u)}</span></td><td style="text-align:right"><b style="color:#d33">${won(o.p)}</b><br><span style="color:#888">${ymd2(o.d)}</span></td><td style="text-align:right">${+o.ar.toFixed(2)}㎡ / ${Math.round(o.ar / 3.3058)}평</td><td style="text-align:right">${esc(o.f)}층</td></tr>`;
+      const tbl = (rows) => `<table border="1" cellpadding="6" style="border-collapse:collapse;width:100%"><tr style="background:#f3f4f6"><th>단지명</th><th>매매가</th><th>전용면적</th><th>층수</th></tr>${rows.map(row).join('')}</table>`;
+      const cafeSaid = (n) => { // 카페에 실제로 올라간 이 지역 글 제목들(posted.txt의 날짜·지역 → 그날 history/cafe JSON의 subject)
+        const CD = path.join(__dirname, 'history', 'cafe'), P = path.join(CD, 'posted.txt');
+        if (!fs.existsSync(P)) return [];
+        return fs.readFileSync(P, 'utf8').split('\n').map((l) => l.split(' ')).filter(([d, k]) => k === n && d < today).map(([d]) => {
+          try { return JSON.parse(fs.readFileSync(path.join(CD, d + '.json'), 'utf8')).posts.find((p) => p.key === n)?.subject || ''; } catch { return ''; }
+        });
+      };
+      const names = WEEK[new Date(today).getUTCDay()];
+      const today14 = (o) => o.v === 't' && !o.x && daysBetween(o.d, today) < 14;
+      const posts = names.map((n) => {
+        const defs = NT.filter(([x]) => x === n), pick = (f) => regions.flatMap((r) => data[r.code].deals.filter((o) => f(o) && defs.some((d) => inNT(o, r, d))).map((o) => [o, r]));
+        return { n, fresh: T.filter(([o, r]) => defs.some((d) => inNT(o, r, d))), recent: pick(today14), code: defs[0][1] };
+      }).filter((x) => x.recent.length >= 3).map(({ n, fresh, recent, code }) => {
+        const byP = recent.slice().sort((a, b) => b[0].p - a[0].p), byD = recent.slice().sort((a, b) => b[0].d.localeCompare(a[0].d) || b[0].p - a[0].p);
+        const order = [...new Set([...fresh.filter(([o]) => o.r), ...byP.filter(([o]) => o.r), ...fresh.filter(([o]) => !o.r).sort((a, b) => b[0].p - a[0].p), ...byP].map(([o]) => o.a))].map((a) => fresh.find(([o]) => o.a === a) || byP.find(([o]) => o.a === a)); // 신고가(오늘 공개→2주) 먼저, 그다음 오늘 공개분, 모자라면 2주 비싼 순, 단지 중복 없이
+        // 이미 올린 글 제목에 나온 거래(단지명+가격)는 다시 넣지 않는다(2026-12-11 앱 주인 "신고가 계속 중복해서 언급, 한번 한 것들은 언급 안 되게").
+        const said = cafeSaid(n);
+        let subject = `${n} 아파트 실거래가`;
+        for (const [o] of order) { const t = ` ${o.a} ${eok(o.p)}`; if (said.some((x) => x.includes(t))) continue; const s = t + (o.r ? ' 신고가~' : ''); if ((subject + s).length > 95) break; subject += s; }
+        const md = `${+today.slice(5, 7)}월 ${+today.slice(8)}일`;
+        const html = `<p>안녕하세요, 한눈 실거래입니다 😊</p>
+<p>${today.slice(0, 4)}년 ${md}, ${n} 최신 아파트 매매 실거래가 정보 공유드립니다.</p>
+<p>${fresh.length ? `오늘 새로 공개된 거래 ${fresh.length}건${fresh.some(([o]) => o.r) ? `(신고가 ${fresh.filter(([o]) => o.r).length}건)` : ''}을 포함해 ` : ''}최근 2주 거래 ${recent.length}건을 모았으니, 시세 변동에 관심 있는 분들은 참고해 보세요.</p><p>&nbsp;</p>
+<p><b>▎${n} 매매가 순위 <span style="color:#d33">TOP 3</span></b> (최근 14일)</p>${tbl(byP.slice(0, 3))}<p>&nbsp;</p>
+<p><b>▎${n} 매매 시세</b> (최근 14일 ${recent.length}건, 계약일 순)</p>${tbl(byD.slice(0, 30))}${recent.length > 30 ? `<p style="color:#888">외 ${recent.length - 30}건은 아래 더보기에서 확인하세요.</p>` : ''}<p>&nbsp;</p>
+<p style="text-align:center"><a href="${SITE}/r/${code}/"><img src="${SITE}/cafe-more.png" width="540" alt="${n} 실거래가 더보기"></a></p><p>&nbsp;</p>
+<p><a href="${SITE}/r/${code}/high/">- 신고가 거래 모아보기</a></p>
+<p><a href="${SITE}/r/${code}/month/">- 최근 30일 실거래가</a></p>
 <p><a href="${SITE}/report/${today}/">- 오늘의 전국 실거래 리포트 (신고가·상승·하락 TOP 10)</a></p>
-<p><a href="${SITE}/today/">- 전국 시군구별 오늘 실거래가</a></p>
-<p>&nbsp;</p><p><b>▶ 집 살 때·구할 때 참고 (한눈 계산기)</b></p>
-${[['loan', '주택담보대출 한도·이자 계산기'], ['acquisition-tax', '취득세 계산기'], ['brokerage', '중개수수료(복비) 계산기'], ['jeonse-loan', '전세대출 계산기'], ['rent', '전월세 전환 계산기'], ['capital-gains', '양도소득세 계산기'], ['subscription', '청약 가점 계산기']].map(([u, n]) => `<p><a href="https://calc.hanbogi.com/${u}/">- ${n}</a></p>`).join('')}<p>&nbsp;</p>
-<p style="color:#888">※ 실거래가는 신고 기준이라 해제·정정으로 바뀔 수 있어요. 매일 아침 9시에 올려요.</p>`;
+<p><a href="https://calc.hanbogi.com/acquisition-tax/">- 취득세 계산기</a> · <a href="https://calc.hanbogi.com/loan/">주택담보대출 계산기</a> · <a href="https://calc.hanbogi.com/brokerage/">중개수수료 계산기</a></p><p>&nbsp;</p>
+<p style="color:#888">※ 국토교통부 실거래가 공개 자료 기준(매일 05시 수집)이며, 해제·정정으로 바뀔 수 있어요.</p>
+<p>오늘도 좋은 하루 보내세요 🙂</p>`;
+        return { key: n, subject, html, cover: { n, date: `${today.slice(0, 4)}. ${today.slice(5, 7)}. ${today.slice(8)}`, fresh: fresh.length, recs: recent.filter(([o]) => o.r).length, recent: recent.length, top: byP[0] && [byP[0][0].a, eok(byP[0][0].p)] }, sum: order.slice(0, 5).map(([o, r]) => { // 카페 요약 이미지: 사이트 거래 카드처럼 추이·직전·3년 최고/최저·전세까지 (cafe.js sumHtml)
+          const hi = o.hi && o.p > o.hi[0] ? [o.p, o.f, o.d] : o.hi, lo = o.lo && o.p < o.lo[0] ? [o.p, o.f, o.d] : o.lo, c = o.pv && chg(o.p, o.pv[0]);
+          const pf = (e) => e && { p: fmtWon(e[0]), f: e[1], d: ymd2(e[2]) };
+          return { a: o.a, p: eok(o.p), w: fmtWon(o.p), ar: Math.round(o.ar), are: +o.ar.toFixed(2), py: pyeong(o.ar), f: o.f, d: ymd2(o.d), r: !!o.r, at: `${r.name} ${o.u}${o.y ? ` · ${o.y}년 (${+today.slice(0, 4) - o.y + 1}년차)` : ''}`,
+            sp: (o.sp || []).map((e) => e[1]), c: c && c[0] ? { up: c[0] > 0, t: `${c[0] > 0 ? '▲' : '▼'} ${fmtWon(Math.abs(c[0]))} (${c[0] > 0 ? '+' : ''}${c[1]}%)` } : null,
+            pv: pf(o.pv), hi: pf(hi), hip: hi && pct(o.p, hi[0]), lo: pf(lo), jr: o.jr && { p: fmtWon(o.jr[0]), gap: fmtWon(o.p - o.jr[0]), pct: pct(o.jr[0], o.p) } };
+        }) };
+      });
+      if (!FIX && posts.length) { // --from-cache로도 다시 만들 수 있게 FIX만 막는다
         const CD = path.join(HIST, 'cafe');
         fs.mkdirSync(CD, { recursive: true });
-        fs.writeFileSync(path.join(CD, today + '.json'), JSON.stringify({ date: today, subject, html, caps: capsC }));
+        fs.writeFileSync(path.join(CD, today + '.json'), JSON.stringify({ date: today, posts }));
       }
     }
     const saved = [rep, ...(FIX || !fs.existsSync(RD) ? [] : fs.readdirSync(RD).filter((f) => /^\d{4}-\d\d-\d\d\.json$/.test(f) && f !== today + '.json').sort().reverse().map((f) => JSON.parse(fs.readFileSync(path.join(RD, f), 'utf8'))))];
