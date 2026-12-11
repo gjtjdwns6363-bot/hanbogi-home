@@ -932,6 +932,16 @@ ${Object.entries(bySido).map(([sc, rs]) => `<h2><a href="/r/${sc}/">${esc(rs[0].
           try { return JSON.parse(fs.readFileSync(path.join(CD, d + '.json'), 'utf8')).posts.find((p) => p.key === n)?.subject || ''; } catch { return ''; }
         });
       };
+      // 글 끝에 같은 시·도의 시군구별 오늘 공개 거래를 글로 나열(2026-12-11 아름집 인기글 실거래분석가·도움이되자 방식 — 단지명이 많이 들어가 검색에 걸린다)
+      const guToday = (code) => {
+        const sido = regions.find((r) => r.code === code)?.sido, by = {};
+        for (const [o, r] of T) if (r.sido === sido) (by[r.name] ||= []).push(o);
+        const rows = Object.entries(by).sort((x, y) => y[1].length - x[1].length).slice(0, 12).map(([g, os]) => {
+          const seen = new Set(), list = os.slice().sort((x, y) => y.p - x.p).filter((o) => !seen.has(o.a) && seen.add(o.a)).slice(0, 10);
+          return `<p><b>${esc(g)} 오늘 실거래가 ${os.length}건</b><br><span style="color:#666">${list.map((o) => `${esc(o.a)} ${eok(o.p)}${o.r ? ' 신고가~' : ''}`).join(' ')}</span></p>`;
+        });
+        return rows.length ? `<p><b>▎${esc(sido)} 시군구별 오늘 공개된 실거래</b></p>${rows.join('')}<p>&nbsp;</p>` : '';
+      };
       const names = WEEK[new Date(today).getUTCDay()];
       const today14 = (o) => o.v === 't' && !o.x && daysBetween(o.d, today) < 14;
       const posts = names.map((n) => {
@@ -946,6 +956,7 @@ ${Object.entries(bySido).map(([sc, rs]) => `<h2><a href="/r/${sc}/">${esc(rs[0].
         for (const [o] of order) { const t = ` ${o.a} ${eok(o.p)}`; if (said.some((x) => x.includes(t))) continue; const s = t + (o.r ? ' 신고가~' : ''); if ((subject + s).length > 95) break; subject += s; }
         const md = `${+today.slice(5, 7)}월 ${+today.slice(8)}일`;
         const html = `<p>안녕하세요, 한눈 실거래입니다 😊</p>
+<p style="color:#888">※ 카페 구독을 해 두시면 매일 아침 새 실거래 소식을 받아보실 수 있어요.</p>
 <p>${today.slice(0, 4)}년 ${md}, ${n} 최신 아파트 매매 실거래가 정보 공유드립니다.</p>
 <p>${fresh.length ? `오늘 새로 공개된 거래 ${fresh.length}건${fresh.some(([o]) => o.r) ? `(신고가 ${fresh.filter(([o]) => o.r).length}건)` : ''}을 포함해 ` : ''}최근 2주 거래 ${recent.length}건을 모았으니, 시세 변동에 관심 있는 분들은 참고해 보세요.</p><p>&nbsp;</p>
 <p><b>▎${n} 매매가 순위 <span style="color:#d33">TOP 3</span></b> (최근 14일)</p>${tbl(byP.slice(0, 3))}<p>&nbsp;</p>
@@ -955,7 +966,7 @@ ${Object.entries(bySido).map(([sc, rs]) => `<h2><a href="/r/${sc}/">${esc(rs[0].
 <p><a href="${SITE}/r/${code}/month/">- 최근 30일 실거래가</a></p>
 <p><a href="${SITE}/report/${today}/">- 오늘의 전국 실거래 리포트 (신고가·상승·하락 TOP 10)</a></p>
 <p><a href="https://calc.hanbogi.com/acquisition-tax/">- 취득세 계산기</a> · <a href="https://calc.hanbogi.com/loan/">주택담보대출 계산기</a> · <a href="https://calc.hanbogi.com/brokerage/">중개수수료 계산기</a></p><p>&nbsp;</p>
-<p style="color:#888">※ 국토교통부 실거래가 공개 자료 기준(매일 05시 수집)이며, 해제·정정으로 바뀔 수 있어요.</p>
+${guToday(code)}<p style="color:#888">※ 국토교통부 실거래가 공개 자료 기준(매일 05시 수집)이며, 해제·정정으로 바뀔 수 있어요.</p>
 <p>오늘도 좋은 하루 보내세요 🙂</p>`;
         return { key: n, subject, html, cover: { n, date: `${today.slice(0, 4)}. ${today.slice(5, 7)}. ${today.slice(8)}`, fresh: fresh.length, recs: recent.filter(([o]) => o.r).length, recent: recent.length, top: byP[0] && [byP[0][0].a, eok(byP[0][0].p)] }, sum: order.slice(0, 5).map(([o, r]) => { // 카페 요약 이미지: 사이트 거래 카드처럼 추이·직전·3년 최고/최저·전세까지 (cafe.js sumHtml)
           const hi = o.hi && o.p > o.hi[0] ? [o.p, o.f, o.d] : o.hi, lo = o.lo && o.p < o.lo[0] ? [o.p, o.f, o.d] : o.lo, c = o.pv && chg(o.p, o.pv[0]);
